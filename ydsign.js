@@ -1,18 +1,18 @@
 /*
- * ydsign.js v3 —— 移动签到 · Loon 单文件版
+ * ydsign.js v4 —— 移动签到 · Loon 单文件版
  *
- * v3 改了什么（针对 v2 刷屏的问题）：
- *   1. 请求侧不再发通知，只静默记录候选
- *   2. 用 http-response 看服务器返回，命中「签到/已签到/获得奖励」才算数
- *   3. 黑名单过滤掉 refreshSession / reportV2 / getToast / pushMessage 这类噪音
- *   4. 「已接管」每天只弹一次；「确认签到接口」每个地址只弹一次，最多 3 条
+ * v4 改了什么：
+ *   1. 加「脚本已加载」自证通知（独立 key，不受旧版本干扰）
+ *   2. 路径像签到但返回里没有关键词时，把返回内容前 80 字推出来
+ *      —— 这是给你我看的，用来判断接口到底返回什么
+ *   3. 每条路径只提示一次，最多 3 条，不刷屏
  */
 
 const KEY = "ydsign_items";
-const SEEN = "ydsign_seen";
-const CONFIRMED = "ydsign_confirmed";
+const READY = "ydsign_ready_v4";
+const CONFIRMED = "ydsign_confirmed_v4";
 const MAX_ITEMS = 20;
-const MAX_CONFIRM_NOTICE = 3;
+const MAX_NOTICE = 3;
 const WECOM = "";
 
 const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com"];
@@ -20,22 +20,23 @@ const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com"];
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
                 ".map", ".woff", ".woff2", ".ttf", ".mp4", ".mp3", ".webp"];
 
-// 明显不是签到的路径，直接丢掉
 const BLACKLIST = ["refreshsession", "report", "gettoast", "getprov", "pushmessage",
-                   "heartbeat", "collect", "track", "monitor", "log", "config",
-                   "getconfig", "init", "version", "update", "upload", "download"];
+                   "heartbeat", "collect", "track", "monitor", "getconfig",
+                   "version", "update", "upload", "download", "logout", "login"];
 
-// 路径里出现这些，才值得记
+// 路径里出现这些 → 值得记录
 const PATH_HINTS = ["sign", "taskcenter", "qiandao", "clock", "daily", "receive",
                     "draw", "lottery", "award", "prize", "reward", "point",
                     "integral", "coin", "benefit", "welfare", "act"];
 
-// 响应侧：强特征
-const STRONG = ["签到成功", "已签到", "signDays", "签到有礼", "领取成功", "获得奖励",
-                "签到得", "今日已签"];
-// 响应侧：中等特征
+// 路径像签到 → 即使返回没关键词也要报一次
+const STRONG_PATH = ["signin", "sign_in", "sign-in", "/sign", "qiandao", "clockin",
+                     "taskcenter/sign", "signin/sign"];
+
+const STRONG = ["签到成功", "已签到", "signDays", "签到有礼", "领取成功",
+                "获得奖励", "签到得", "今日已签"];
 const MID = ["获得", "恭喜", "奖励", "领取", "integral", "coin", "award", "prize",
-             "reward", "coupon", "流量", "话费"];
+             "reward", "coupon"];
 
 function load(k) {
   try { const r = $persistentStore.read(k); return r ? JSON.parse(r) : []; }
@@ -63,7 +64,6 @@ function isNoise(url) {
   const low = url.toLowerCase();
   return BLACKLIST.some(function (b) { return low.indexOf(b) >= 0; });
 }
-function isStaticOrNoise(u) { return isStatic(u) || isNoise(u); }
 
 function scoreBody(body) {
   if (!body) return 0;
@@ -92,7 +92,7 @@ function call(method, url, headers, body, cb) {
 }
 
 // ------------------------------------------------------------------ //
-// 模式一：记录（http-request，静默）
+// 模式一：记录（http-request，基本静默）
 // ------------------------------------------------------------------ //
 if (typeof $request !== "undefined" && typeof $response === "undefined") {
   const url = $request.url || "";
@@ -101,16 +101,15 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
   if (!isMobileHost(url)) {
     $done({});
   } else {
-    // 每天弹一次「已接管」，证明脚本活着
-    const today = new Date().toDateString();
-    if (($persistentStore.read(SEEN) || "") !== today) {
-      $persistentStore.write(today, SEEN);
-      notify("已接管移动流量", "看到 " + hostOf(url) + " 了，脚本正常");
+    // 自证：v4 第一次看到移动流量时弹一次
+    if (!($persistentStore.read(READY) || "")) {
+      $persistentStore.write("1", READY);
+      notify("脚本已加载 v4", "看到 " + hostOf(url) + "，开始工作");
     }
 
     const low = url.toLowerCase();
     const worth = PATH_HINTS.some(function (h) { return low.indexOf(h) >= 0; });
-    if (!worth || isStaticOrNoise(url)) {
+    if (!worth || isStatic(url) || isNoise(url)) {
       $done({});
     } else {
       const key = method + " " + url.split("?")[0];
@@ -128,44 +127,44 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
 }
 
 // ------------------------------------------------------------------ //
-// 模式二：判定（http-response）—— 靠服务器说了什么
+// 模式二：判定（http-response）
 // ------------------------------------------------------------------ //
 else if (typeof $response !== "undefined") {
   const url = ($request && $request.url) || "";
-  if (!isMobileHost(url) || isStaticOrNoise(url)) {
+  if (!isMobileHost(url) || isStatic(url) || isNoise(url)) {
     $done({});
   } else {
-    const s = scoreBody($response.body);
-    if (s < 3) {
+    const body = String($response.body || "");
+    const s = scoreBody(body);
+    const low = url.toLowerCase();
+    const strongPath = STRONG_PATH.some(function (p) { return low.indexOf(p) >= 0; });
+
+    const key = (($request && $request.method) || "GET").toUpperCase() + " " + url.split("?")[0];
+    const seen = load(CONFIRMED);
+
+    if (seen.indexOf(key) >= 0) {
+      $done({});
+    } else if (s >= 3) {
+      seen.push(key); save(CONFIRMED, seen.slice(-10));
+      if (seen.length <= MAX_NOTICE) notify("确认签到接口", pathOf(url) + "\n" + hostOf(url));
+
+      const items = load(KEY);
+      if (items.findIndex(function (it) { return it.key === key; }) < 0 && $request) {
+        items.push({ key: key, url: url, method: (($request.method) || "GET").toUpperCase(),
+                     headers: $request.headers || {}, body: $request.body || "", ts: Date.now() });
+        save(KEY, items);
+      }
+      $done({});
+    } else if (strongPath) {
+      // 路径像签到，但返回里没关键词 —— 把返回内容报出来，供判断
+      seen.push(key); save(CONFIRMED, seen.slice(-10));
+      if (seen.length <= MAX_NOTICE) {
+        notify("疑似签到，返回无关键词", pathOf(url) + "\n" +
+               body.replace(/\s+/g, " ").slice(0, 80));
+      }
       $done({});
     } else {
-      const key = (($request && $request.method) || "GET").toUpperCase() + " " + url.split("?")[0];
-      const confirmed = load(CONFIRMED);
-      if (confirmed.indexOf(key) >= 0) {
-        $done({});
-      } else {
-        confirmed.push(key);
-        save(CONFIRMED, confirmed.slice(-10));
-
-        // 同时把这条请求本身存进候选池
-        const items = load(KEY);
-        const i = items.findIndex(function (it) { return it.key === key; });
-        if (i < 0 && $request) {
-          items.push({
-            key: key, url: url,
-            method: (($request.method) || "GET").toUpperCase(),
-            headers: $request.headers || {}, body: $request.body || "", ts: Date.now()
-          });
-          save(KEY, items);
-        }
-
-        if (confirmed.length <= MAX_CONFIRM_NOTICE) {
-          notify("确认签到接口", pathOf(url) + "\n" + hostOf(url));
-        } else if (confirmed.length === MAX_CONFIRM_NOTICE + 1) {
-          notify("已确认多个接口", "后续不再逐条提示，都记下来了");
-        }
-        $done({});
-      }
+      $done({});
     }
   }
 }
@@ -176,19 +175,16 @@ else if (typeof $response !== "undefined") {
 else if (typeof $request === "undefined") {
   const items = load(KEY);
   if (!items.length) {
-    notify("还没记录到入口", "打开中国移动 App 进一次签到页并点签到");
+    notify("还没记录到入口", "打开 App 进签到页并点签到");
     $done({});
   } else {
     const lines = [];
-    let ok = 0;
-    let i = 0;
-
+    let ok = 0, i = 0;
     function finish() {
       notify("签到完成 " + ok + "/" + items.length,
              lines.length ? lines.join("\n") : "没有可执行的签到");
       $done({});
     }
-
     function next() {
       if (i >= items.length) { finish(); return; }
       const it = items[i++];
