@@ -6,6 +6,6 @@
 hostname = %APPEND% *.10086.cn, *.139.com, *.cmcc.cn, *.chinamobile.com
 
 [Script]
-http-request ^https?:\/\/ script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js?v=3, requires-body=true, tag=移动签到-记录, enabled=true
-http-response ^https?:\/\/ script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js?v=3, requires-body=true, tag=移动签到-判定, enabled=true
-cron "0 7 8 * * *" script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js?v=3, tag=移动签到-执行, enabled=true
+http-request ^https?:\/\/ script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js, requires-body=true, tag=移动签到-记录, enabled=true
+http-response ^https?:\/\/ script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js, requires-body=true, tag=移动签到-判定, enabled=true
+cron "0 7 8 * * *" script-path=https://cdn.jsdelivr.net/gh/ran2360/cmcc-signin@main/ydsign.js, tag=移动签到-执行, enabled=true
