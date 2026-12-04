@@ -1,0 +1,10 @@
+#!name=移动签到
+#!desc=进一次签到页，之后每天自动签到。不用抓包、不用复制。
+#!system=ios
+
+[MITM]
+hostname = %APPEND% *.10086.cn, *.139.com
+
+[Script]
+http-request ^https?:\/\/(wx|act|touch|jf|m)\.10086\.cn\/ script-path=https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, requires-body=true, tag=移动签到-记录, enabled=true
+cron "0 7 8 * * *" script-path=https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, tag=移动签到-执行, enabled=true
