@@ -24,6 +24,10 @@ const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
                 ".map", ".woff", ".woff2", ".ttf", ".mp4", ".mp3", ".webp", ".apk"];
 
+// 自己发通知用的域名，绝不能记录，否则会自己触发自己无限循环
+const SKIP = ["webhook.site", "qyapi.weixin.qq.com", "ghfast.top",
+              "raw.githubusercontent.com", "github.com"];
+
 const STRONG = ["签到成功", "已签到", "signDays", "签到有礼", "领取成功",
                 "获得奖励", "签到得", "今日已签", "签到奖励"];
 const MID = ["获得", "恭喜", "奖励", "领取", "integral", "coin", "award", "prize",
@@ -40,6 +44,10 @@ function save(k, v) { $persistentStore.write(JSON.stringify(v), k); }
 function isStatic(u) {
   const p = u.split("?")[0].toLowerCase();
   return STATIC.some(function (e) { return p.endsWith(e); });
+}
+function isSkip(url) {
+  const low = String(url).toLowerCase();
+  return SKIP.some(function (h) { return low.indexOf(h) >= 0; });
 }
 function isKnown(host) {
   const low = String(host).toLowerCase();
@@ -82,7 +90,14 @@ function wx(text) {
 function flush() {
   const items = load(KEY, []);
   const reported = load(REPORTED, []);
-  const fresh = items.filter(function (it) { return reported.indexOf(it.key) < 0; });
+  const hostSeen = load("ydsign_hostseen", []);
+
+  // 只报两类：从没见过的主机，或名字像签到的路径。其余静默丢弃，避免刷屏。
+  const fresh = items.filter(function (it) {
+    if (reported.indexOf(it.key) >= 0) return false;
+    if (SIGNISH.test(it.url)) return true;
+    return hostSeen.indexOf(hostOf(it.url)) < 0;
+  });
 
   if (!fresh.length) { save(CNT, 0); return; }
 
@@ -119,6 +134,7 @@ function flush() {
   wx(parts.join("\n\n"));
 
   save(REPORTED, reported.concat(fresh.map(function (it) { return it.key; })).slice(-300));
+  save("ydsign_hostseen", hostSeen.concat(fresh.map(function (it) { return hostOf(it.url); })).slice(-200));
   save(CNT, 0);
 }
 
@@ -129,7 +145,7 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
   const url = $request.url || "";
   const method = ($request.method || "GET").toUpperCase();
 
-  if (isStatic(url)) {
+  if (isStatic(url) || isSkip(url)) {
     $done({});
   } else {
     const key = method + " " + url.split("?")[0];
@@ -156,7 +172,7 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
 // ------------------------------------------------------------------ //
 else if (typeof $response !== "undefined") {
   const url = ($request && $request.url) || "";
-  if (isStatic(url)) {
+  if (isStatic(url) || isSkip(url)) {
     $done({});
   } else {
     if (score($response.body) < 3) {
