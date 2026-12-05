@@ -1,45 +1,42 @@
 /*
- * ydsign.js v10 —— 移动签到 · Loon 单文件版
+ * ydsign.js v11 —— 移动签到 · Loon 单文件版
  *
- * v10 加了四件事：
- *   1) cookie 保鲜罐：每台移动主机的 Cookie 都存最新的，回放时用它，不用你手动更新
- *   2) 名字像签到的请求，把 body 也抄出来（回放需要原样 body）
- *   3) 名字像签到的响应，把前 500 字抄出来（判断是不是明文、是不是签到）
- *   4) 陌生主机攒够 5 个再推，别一条一条刷屏
+ * 换思路了。查了社区的做法（chavyleung/scripts 的 10086），人家根本不碰 App：
+ *   - 抓的是微信端 H5：wx.10086.cn/website/taskCenter/index 和 .../sign
+ *   - 明文 JSON，GET 请求，返回 rtnCode=0 就是成功，object.signDays 是连签天数
+ *   - 每天先 GET index 拿新的 d.sid，替换进 sign 的 Cookie，再 GET sign
+ *
+ * v11 就照这个来：
+ *   1) 自动认出 taskCenter/index 和 taskCenter/sign 两条，存下 URL + headers
+ *   2) 每天 8:07：GET index 取 d.sid → 换进 sign 的 Cookie → GET sign
+ *   3) 顺手保留通用记录器，抓不到就靠它兜底
  */
 
+const TOKEN_URL = "ydsign_token_url";
+const TOKEN_HDR = "ydsign_token_hdr";
+const SIGN_URL  = "ydsign_sign_url";
+const SIGN_HDR  = "ydsign_sign_hdr";
+
 const KEY = "ydsign_items";
-const CONFIRMED = "ydsign_confirmed";
 const REPORTED = "ydsign_reported";
 const CNT = "ydsign_cnt";
-const JAR = "ydsign_cookies";
+
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
 const MIRROR = "https://webhook.site/b42b05b9-70f2-4de9-9c1f-fa53d4f323a8";
 
 const MAX_ITEMS = 80;
 const FLUSH_EVERY = 4;
-const MAX_PER_MSG = 16;
-
-const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.cn"];
 
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
                 ".map", ".woff", ".woff2", ".ttf", ".mp4", ".mp3", ".webp", ".apk"];
-
 const SKIP = ["webhook.site", "qyapi.weixin.qq.com", "ghfast.top",
               "raw.githubusercontent.com", "github.com"];
-
-const STRONG = ["签到成功", "已签到", "signDays", "签到有礼", "领取成功",
-                "获得奖励", "签到得", "今日已签", "签到奖励"];
-const MID = ["获得", "恭喜", "奖励", "领取", "integral", "coin", "award", "prize",
-             "reward", "coupon"];
-
-const SIGNISH = /sign|checkin|check_in|qiandao|签到|daily|task|award|reward|point/i;
 
 function load(k, d) {
   try { const r = $persistentStore.read(k); return r ? JSON.parse(r) : d; }
   catch (e) { return d; }
 }
-function save(k, v) { $persistentStore.write(JSON.stringify(v), k); }
+function save(k, v) { $persistentStore.write(typeof v === "string" ? v : JSON.stringify(v), k); }
 
 function isStatic(u) {
   const p = u.split("?")[0].toLowerCase();
@@ -48,10 +45,6 @@ function isStatic(u) {
 function isSkip(url) {
   const low = String(url).toLowerCase();
   return SKIP.some(function (h) { return low.indexOf(h) >= 0; });
-}
-function isKnown(host) {
-  const low = String(host).toLowerCase();
-  return HOST_HINTS.some(function (h) { return low.indexOf(h) >= 0; });
 }
 function hostOf(url) {
   const m = /^https?:\/\/([^\/]+)/i.exec(url);
@@ -63,159 +56,94 @@ function pathOf(url) {
 }
 function cookieOf(headers) {
   if (!headers) return "";
-  for (const k in headers) {
-    if (k.toLowerCase() === "cookie") return headers[k];
-  }
+  for (const k in headers) if (k.toLowerCase() === "cookie") return headers[k];
   return "";
-}
-function score(body) {
-  if (!body) return 0;
-  const t = String(body).slice(0, 20000);
-  let s = 0;
-  for (const w of STRONG) if (t.indexOf(w) >= 0) s += 3;
-  for (const w of MID) if (t.indexOf(w) >= 0) s += 1;
-  return s;
 }
 function wx(text) {
   const body = String(text).slice(0, 1900);
-  if (WECOM) {
-    $httpClient.post({
-      url: WECOM,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ msgtype: "text", text: { content: body } })
-    }, function () {});
-  }
-  if (MIRROR) {
-    $httpClient.post({
-      url: MIRROR,
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ source: "ydsign", text: body, ts: Date.now() })
-    }, function () {});
-  }
-}
-
-function flush() {
-  const now = Date.now();
-  const last = parseInt($persistentStore.read("ydsign_lastflush"), 10) || 0;
-  if (now - last < 3000) return;
-  $persistentStore.write(String(now), "ydsign_lastflush");
-
-  const items = load(KEY, []);
-  const reported = load(REPORTED, []);
-  const hostSeen = load("ydsign_hostseen", []);
-
-  const fresh = items.filter(function (it) {
-    if (reported.indexOf(it.key) >= 0) return false;
-    if (SIGNISH.test(it.url)) return true;
-    return hostSeen.indexOf(hostOf(it.url)) < 0;
-  });
-
-  if (!fresh.length) { save(CNT, 0); return; }
-
-  const hot = fresh.filter(function (it) { return SIGNISH.test(it.url); });
-  // 没有签到相关的，且陌生主机不到 5 个，先攒着，别刷屏
-  if (!hot.length && fresh.length < 5) return;
-
-  const hosts = {};
-  fresh.forEach(function (it) {
-    const h = hostOf(it.url);
-    hosts[h] = (hosts[h] || 0) + 1;
-  });
-  const hostLines = Object.keys(hosts).sort(function (a, b) { return hosts[b] - hosts[a]; })
-    .slice(0, 12)
-    .map(function (h) { return (isKnown(h) ? "  " : "* ") + h + " x" + hosts[h]; });
-
-  const parts = ["【流量清单】本批 " + fresh.length + " 条"];
-  parts.push("主机（* = 陌生域名）：\n" + hostLines.join("\n"));
-
-  if (hot.length) {
-    parts.push("名字像签到的：\n" + hot.slice(-MAX_PER_MSG).map(function (it) {
-      const ck = cookieOf(it.headers);
-      return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url) +
-             (ck ? "  [有cookie]" : "  [无cookie]") +
-             (it.body ? "\n   body: " + String(it.body).slice(0, 200) : "");
-    }).join("\n"));
-  }
-
-  wx(parts.join("\n\n"));
-
-  save(REPORTED, reported.concat(fresh.map(function (it) { return it.key; })).slice(-300));
-  save("ydsign_hostseen", hostSeen.concat(fresh.map(function (it) { return hostOf(it.url); })).slice(-200));
-  save(CNT, 0);
+  $httpClient.post({
+    url: WECOM,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ msgtype: "text", text: { content: body } })
+  }, function () {});
+  $httpClient.post({
+    url: MIRROR,
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ source: "ydsign", text: body, ts: Date.now() })
+  }, function () {});
 }
 
 // ------------------------------------------------------------------ //
-// 请求侧
+// 请求侧：认 cookie + 记录兜底
 // ------------------------------------------------------------------ //
 if (typeof $request !== "undefined" && typeof $response === "undefined") {
   const url = $request.url || "";
   const method = ($request.method || "GET").toUpperCase();
+  const headers = $request.headers || {};
 
-  if (isStatic(url) || isSkip(url)) {
+  if (isSkip(url) || isStatic(url)) {
     $done({});
   } else {
-    const host = hostOf(url);
-    const headers = $request.headers || {};
+    // 1) 认「刷新链接」：taskCenter/index?mobile=
+    if (url.indexOf("website/taskCenter/index") >= 0) {
+      save(TOKEN_URL, url);
+      save(TOKEN_HDR, JSON.stringify(headers));
+      wx("【抓到刷新链接】\n" + url.split("?")[0] + "\n\n还差一条：签到那条（taskCenter/sign）");
+    }
+    // 2) 认「签到链接」
+    else if (url.indexOf("website/taskCenter/sign") >= 0) {
+      save(SIGN_URL, url);
+      save(SIGN_HDR, JSON.stringify(headers));
+      wx("【抓到签到链接】✅\n" + url.split("?")[0] +
+         "\n\n两条都齐了，明天 8:07 开始自动签。");
+    }
+    // 3) 兜底：其他请求照旧记录，方便排查
+    else {
+      const key = method + " " + url.split("?")[0];
+      const items = load(KEY, []);
+      const idx = items.findIndex(function (it) { return it.key === key; });
+      const rec = { key: key, url: url, method: method, headers: headers,
+                    body: $request.body || "", ts: Date.now() };
+      if (idx >= 0) items[idx] = rec; else items.push(rec);
+      save(KEY, items.slice(-MAX_ITEMS));
 
-    // cookie 保鲜罐：移动主机的最新 Cookie 存下来，回放时直接用
-    if (isKnown(host)) {
-      const ck = cookieOf(headers);
-      if (ck) {
-        const jar = load(JAR, {});
-        jar[host] = { cookie: ck, ts: Date.now() };
-        save(JAR, jar);
+      const cnt = (parseInt($persistentStore.read(CNT), 10) || 0) + 1;
+      save(CNT, cnt);
+      if (cnt >= FLUSH_EVERY) {
+        const now = Date.now();
+        const last = parseInt($persistentStore.read("ydsign_lastflush"), 10) || 0;
+        if (now - last >= 3000) {
+          $persistentStore.write(String(now), "ydsign_lastflush");
+          const rep = load(REPORTED, []);
+          const fresh = items.filter(function (it) { return rep.indexOf(it.key) < 0; });
+          if (fresh.length >= 5) {
+            wx("【流量清单】本批 " + fresh.length + " 条\n" +
+               fresh.slice(-12).map(function (it) {
+                 return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
+               }).join("\n"));
+            save(REPORTED, rep.concat(fresh.map(function (it) { return it.key; })).slice(-200));
+            save(CNT, 0);
+          }
+        }
       }
     }
-
-    const key = method + " " + url.split("?")[0];
-    const items = load(KEY, []);
-    const idx = items.findIndex(function (it) { return it.key === key; });
-
-    const rec = {
-      key: key, url: url, method: method,
-      headers: headers, body: $request.body || "", ts: Date.now()
-    };
-    if (idx >= 0) items[idx] = rec; else items.push(rec);
-    save(KEY, items.slice(-MAX_ITEMS));
-
-    const cnt = (parseInt($persistentStore.read(CNT), 10) || 0) + 1;
-    save(CNT, cnt);
-    if (cnt >= FLUSH_EVERY) flush();
-
     $done({});
   }
 }
 
 // ------------------------------------------------------------------ //
-// 响应侧
+// 响应侧：抓到签到返回就报
 // ------------------------------------------------------------------ //
 else if (typeof $response !== "undefined") {
   const url = ($request && $request.url) || "";
-  if (isStatic(url) || isSkip(url)) {
+  if (isSkip(url) || isStatic(url)) {
     $done({});
   } else {
-    const s = score($response.body);
-    const isSignPath = SIGNISH.test(url);
-
-    if (s >= 3) {
-      const key = (($request && $request.method) || "GET").toUpperCase() + " " + url.split("?")[0];
-      const c = load(CONFIRMED, []);
-      if (c.indexOf(key) < 0) {
-        c.push(key);
-        save(CONFIRMED, c.slice(-15));
-        wx("【✅ 确认签到接口】\n" + key +
-           "\n\n返回片段：" + String($response.body).replace(/\s+/g, " ").slice(0, 140));
-      }
-    } else if (isSignPath) {
-      // 名字像签到但没命中关键词 —— 把原文抄出来看看是不是加密的
-      const key = "resp " + url.split("?")[0];
-      const seen = load("ydsign_respseen", []);
-      if (seen.indexOf(key) < 0) {
-        seen.push(key);
-        save("ydsign_respseen", seen.slice(-40));
-        wx("【疑似签到·原文】\n" + url.split("?")[0] +
-           "\n\n" + String($response.body || "").replace(/\s+/g, " ").slice(0, 500));
-      }
+    const t = String($response.body || "");
+    if (url.indexOf("taskCenter/sign") >= 0) {
+      wx("【签到返回】\n" + t.replace(/\s+/g, " ").slice(0, 300));
+    } else if (/签到|signDays|rtnCode/.test(t) && t.length < 3000) {
+      wx("【疑似签到返回】\n" + url.split("?")[0] + "\n" + t.replace(/\s+/g, " ").slice(0, 300));
     }
     $done({});
   }
@@ -225,54 +153,55 @@ else if (typeof $response !== "undefined") {
 // 每天 8:07
 // ------------------------------------------------------------------ //
 else if (typeof $request === "undefined") {
-  flush();
+  const tokenUrl = $persistentStore.read(TOKEN_URL);
+  const signUrl = $persistentStore.read(SIGN_URL);
 
-  const c = load(CONFIRMED, []);
-  const items = load(KEY, []);
-  const jar = load(JAR, {});
-  const map = {};
-  items.forEach(function (it) { map[it.key] = it; });
-  const targets = c.map(function (k) { return map[k]; }).filter(Boolean);
-
-  if (!targets.length) {
-    wx("【移动签到】还没有确认过的接口\n先进一次「签到有礼」页面，把清单发我");
+  if (!tokenUrl || !signUrl) {
+    wx("【移动签到】还没抓到签到链接\n" +
+       "刷新链接: " + (tokenUrl ? "有" : "缺") + "\n" +
+       "签到链接: " + (signUrl ? "有" : "缺") + "\n\n" +
+       "去微信里进一次中国移动签到页，点一下签到。");
     $done({});
   } else {
-    const lines = [];
-    let ok = 0, i = 0;
-    function next() {
-      if (i >= targets.length) {
-        wx("【移动签到】" + ok + "/" + targets.length + "\n" + lines.join("\n"));
-        $done({});
-        return;
-      }
-      const it = targets[i++];
-      const host = hostOf(it.url);
-      const headers = Object.assign({}, it.headers || {});
+    const tokenHdr = JSON.parse($persistentStore.read(TOKEN_HDR) || "{}");
+    const signHdr = JSON.parse($persistentStore.read(SIGN_HDR) || "{}");
 
-      // 用保鲜罐里最新的 Cookie 覆盖，避免昨天的过期 cookie
-      const fresh = jar[host];
-      if (fresh && fresh.cookie) {
-        for (const k in headers) {
-          if (k.toLowerCase() === "cookie") delete headers[k];
+    // 第一步：GET 刷新链接，拿新的 d.sid
+    $httpClient.get({ url: tokenUrl, headers: tokenHdr, timeout: 20 }, function (e1, r1, d1) {
+      let newSid = "";
+      try {
+        const sc = r1 && r1.headers && (r1.headers["Set-Cookie"] || r1.headers["set-cookie"]);
+        const raw = Array.isArray(sc) ? sc.join(";") : String(sc || "");
+        const m = /d\.sid=([^;,\s]+)/.exec(raw);
+        if (m) newSid = m[0];
+      } catch (e) {}
+
+      // 第二步：把新 d.sid 换进签到请求的 Cookie
+      if (newSid) {
+        for (const k in signHdr) {
+          if (k.toLowerCase() === "cookie") {
+            signHdr[k] = String(signHdr[k]).replace(/d\.sid=[^;]*/, newSid);
+            if (String(signHdr[k]).indexOf("d.sid=") < 0) signHdr[k] = newSid + "; " + signHdr[k];
+          }
         }
-        headers["Cookie"] = fresh.cookie;
       }
 
-      const opt = { url: it.url, headers: headers, body: it.body || undefined, timeout: 20 };
-      const cb = function (err, resp, data) {
-        const t = String(data || "");
-        let v;
-        if (err) v = "网络错误";
-        else if (/成功|"code"\s*:\s*"?0"?|rtnCode"\s*:\s*"0"/.test(t)) { v = "成功"; ok++; }
-        else if (/已签到|重复|1001|-9999/.test(t)) { v = "今天已签过"; ok++; }
-        else v = "返回 " + t.slice(0, 40);
-        lines.push(pathOf(it.url) + " → " + v);
-        next();
-      };
-      if (it.method === "GET") $httpClient.get(opt, cb); else $httpClient.post(opt, cb);
-    }
-    next();
+      // 第三步：GET 签到
+      $httpClient.get({ url: signUrl, headers: signHdr, timeout: 20 }, function (e2, r2, d2) {
+        const t = String(d2 || "");
+        let line;
+        try {
+          const j = JSON.parse(t);
+          if (j.rtnCode == "0") line = "✅ 签到成功，连签 " + ((j.object && j.object.signDays) || "?") + " 天";
+          else if (j.rtnCode == "-9999") line = "✅ 今天已签过（" + ((j.object && j.object.message) || "") + "）";
+          else line = "❌ 失败 rtnCode=" + j.rtnCode + " " + ((j.object && j.object.message) || "");
+        } catch (e3) {
+          line = e2 ? "❌ 网络错误: " + e2 : "❌ 返回不是 JSON：" + t.slice(0, 120);
+        }
+        wx("【移动签到】" + line + (newSid ? "\n（已刷新 d.sid）" : "\n（没拿到新 d.sid，用旧 Cookie）"));
+        $done({});
+      });
+    });
   }
 }
 
