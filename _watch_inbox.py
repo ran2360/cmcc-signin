@@ -1,8 +1,5 @@
 # -*- coding: utf-8 -*-
-"""轮询收件箱，一有新消息就写文件并退出（退出会唤醒主会话）。
-
-以启动时的条数作为基线，只汇报之后新增的，避免重复读历史。
-"""
+"""轮询收件箱。只对「签到相关」消息唤醒主会话，其余噪音写文件后继续守。"""
 import json
 import os
 import sys
@@ -15,6 +12,9 @@ OUT = os.path.join(HERE, "_inbox.jsonl")
 API = "https://webhook.site/token/%s/requests?sorting=newest" % UUID
 MAX_WAIT = 3 * 3600
 INTERVAL = 15
+
+# 命中这些才算「值得叫醒我」，其余当噪音
+KEYS = ("taskCenter", "抓到", "签到返回", "确认签到", "疑似签到")
 
 
 def say(msg):
@@ -39,9 +39,9 @@ def main():
         except Exception:
             time.sleep(3)
 
-    say("基线 %d 条，开始监听" % base)
+    say("基线 %d 条，只对签到相关消息叫醒我" % base)
     deadline = time.time() + MAX_WAIT
-    seen = set()
+    quiet = 0
 
     while time.time() < deadline:
         time.sleep(INTERVAL)
@@ -60,12 +60,10 @@ def main():
                 payload = json.loads(it.get("content") or "{}")
             except Exception:
                 payload = {"text": it.get("content") or ""}
-            ts = payload.get("ts") or it.get("created_at")
-            if ts in seen:
-                continue
-            seen.add(ts)
-            fresh.append({"at": it.get("created_at"), "ts": ts,
+            fresh.append({"at": it.get("created_at"),
+                          "ts": payload.get("ts"),
                           "text": payload.get("text") or payload.get("content") or ""})
+        base = total
 
         if not fresh:
             continue
@@ -74,13 +72,19 @@ def main():
             for it in fresh:
                 f.write(json.dumps(it, ensure_ascii=False) + "\n")
 
-        say("收到 %d 条新消息" % len(fresh))
-        for it in fresh:
+        hits = [x for x in fresh if any(k in x["text"] for k in KEYS)]
+        if not hits:
+            quiet += len(fresh)
+            say("噪音 %d 条已跳过（累计 %d）" % (len(fresh), quiet))
+            continue
+
+        say("命中 %d 条：" % len(hits))
+        for it in hits:
             say("--- " + str(it["at"]))
-            say(it["text"][:1200])
+            say(it["text"][:1500])
         return 0
 
-    say("监听超时（3 小时没有新消息）")
+    say("监听超时（3 小时没有签到相关消息）")
     return 2
 
 

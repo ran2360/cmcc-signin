@@ -1,5 +1,5 @@
-#!name=移动签到
-#!desc=进一次签到页，之后每天自动签到。不用抓包、不用复制。
+#!name=移动签到 v11
+#!desc=v11 · 微信端 taskCenter 签到 · 抓 taskCenter/index + taskCenter/sign
 #!system=ios
 
 [MITM]
