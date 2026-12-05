@@ -1,19 +1,16 @@
 /*
- * ydsign.js v14 —— 移动签到 · Loon 单文件版
+ * ydsign.js v15 —— 移动签到 · Loon 单文件版
  *
- * v12 加了两件事：
- *   1) 导出开关：Safari 里打开 http://dump.ydsign 就把已记录的全部请求导出来
- *      （v11 的兜底要攒 5 条才推，你签到那一下可能还躺在缓冲区里没发出来）
- *   2) 移动域名 + 名字像签到的请求，立刻推，不等攒够
+ * 社区那条老接口已经死了（实测 wx.10086.cn/website/taskCenter/* 返回「升级公告」403）。
+ * 所以只能抓 App 自己的请求。v15 干三件事：
  *
- * 另外保留社区方案（chavyleung 10086）：抓 taskCenter/index 和 taskCenter/sign，
- * 每天 8:07 先刷新 d.sid 再签。
+ *   1) 导出开关：Safari 打开 http://client.app.coc.10086.cn/ydsign-dump
+ *      把已记录的全部请求【连 body 一起】吐出来，分批发
+ *   2) 移动域名 + 带 body 的请求，立刻推（签到动作一定带 body）
+ *   3) 版本号写在每条消息开头，一眼看出跑的是哪版
  */
 
-const TOKEN_URL = "ydsign_token_url";
-const TOKEN_HDR = "ydsign_token_hdr";
-const SIGN_URL  = "ydsign_sign_url";
-const SIGN_HDR  = "ydsign_sign_hdr";
+const VER = "v15";
 
 const KEY = "ydsign_items";
 const REPORTED = "ydsign_reported";
@@ -22,7 +19,6 @@ const CNT = "ydsign_cnt";
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
 const MIRROR = "https://webhook.site/b42b05b9-70f2-4de9-9c1f-fa53d4f323a8";
 
-const VER = "v14";
 const MAX_ITEMS = 80;
 
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
@@ -31,7 +27,6 @@ const SKIP = ["webhook.site", "qyapi.weixin.qq.com", "ghfast.top",
               "raw.githubusercontent.com", "github.com"];
 
 const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.cn"];
-const SIGNISH = /sign|checkin|签到|task|award|reward|lottery|act\//i;
 
 function load(k, d) {
   try { const r = $persistentStore.read(k); return r ? JSON.parse(r) : d; }
@@ -73,6 +68,26 @@ function wx(text) {
   }, function () {});
 }
 
+function dumpAll() {
+  const items = load(KEY, []);
+  if (!items.length) { wx("【导出】记录是空的"); return; }
+
+  // 每 6 条一条消息，最多发 7 条（42 个请求）
+  const CHUNK = 6;
+  let sent = 0;
+  for (let i = 0; i < items.length && sent < 7; i += CHUNK) {
+    const part = items.slice(i, i + CHUNK).map(function (it, k) {
+      const no = i + k + 1;
+      let line = no + ". " + (it.method === "GET" ? "G " : "P ") +
+                 hostOf(it.url) + pathOf(it.url);
+      if (it.body) line += "\n   B: " + String(it.body).replace(/\s+/g, " ").slice(0, 110);
+      return line;
+    });
+    wx("【导出】共 " + items.length + " 条，第 " + (sent + 1) + " 批\n\n" + part.join("\n"));
+    sent++;
+  }
+}
+
 // ------------------------------------------------------------------ //
 // 请求侧
 // ------------------------------------------------------------------ //
@@ -81,62 +96,42 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
   const method = ($request.method || "GET").toUpperCase();
   const headers = $request.headers || {};
   const host = hostOf(url);
+  const body = $request.body || "";
 
-  // 导出开关：Safari 打开 http://dump.ydsign 就吐出全部记录
   if (url.indexOf("ydsign-dump") >= 0) {
-    const items = load(KEY, []);
-    const lines = items.slice(-40).map(function (it) {
-      return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
-    });
-    wx("【导出】共 " + items.length + " 条\n\n" + (lines.join("\n") || "（空的）"));
+    dumpAll();
     $done({});
   }
   else if (isSkip(url) || isStatic(url)) {
     $done({});
   }
   else {
-    // 1) 社区方案：刷新链接
-    if (url.indexOf("website/taskCenter/index") >= 0) {
-      save(TOKEN_URL, url);
-      save(TOKEN_HDR, JSON.stringify(headers));
-      wx("【抓到刷新链接】✅\n" + url.split("?")[0] + "\n\n还差签到那条");
-    }
-    // 2) 社区方案：签到链接
-    else if (url.indexOf("website/taskCenter/sign") >= 0) {
-      save(SIGN_URL, url);
-      save(SIGN_HDR, JSON.stringify(headers));
-      wx("【抓到签到链接】✅\n" + url.split("?")[0] + "\n\n两条都齐了，明天 8:07 自动签");
-    }
-    // 3) 其他：记录下来
-    else {
-      const key = method + " " + url.split("?")[0];
-      const items = load(KEY, []);
-      const idx = items.findIndex(function (it) { return it.key === key; });
-      const rec = { key: key, url: url, method: method, headers: headers,
-                    body: $request.body || "", ts: Date.now() };
-      if (idx >= 0) items[idx] = rec; else items.push(rec);
-      save(KEY, items.slice(-MAX_ITEMS));
+    const key = method + " " + url.split("?")[0];
+    const items = load(KEY, []);
+    const idx = items.findIndex(function (it) { return it.key === key; });
+    const rec = { key: key, url: url, method: method, headers: headers,
+                  body: body, ts: Date.now() };
+    if (idx >= 0) items[idx] = rec; else items.push(rec);
+    save(KEY, items.slice(-MAX_ITEMS));
 
-      const reported = load(REPORTED, []);
-      const hot = isMobileHost(host) && SIGNISH.test(url);
+    const reported = load(REPORTED, []);
 
-      if (hot && reported.indexOf(key) < 0) {
-        wx("【移动·疑似签到】\n" + (method === "GET" ? "G " : "P ") + host + pathOf(url) +
-           (rec.body ? "\nbody: " + String(rec.body).slice(0, 200) : ""));
-        save(REPORTED, reported.concat([key]).slice(-300));
-      } else {
-        const cnt = (parseInt($persistentStore.read(CNT), 10) || 0) + 1;
-        save(CNT, cnt);
-        if (cnt >= 8) {
-          const fresh = items.filter(function (it) { return reported.indexOf(it.key) < 0; });
-          if (fresh.length >= 8) {
-            wx("【流量清单】本批 " + fresh.length + " 条\n" +
-               fresh.slice(-12).map(function (it) {
-                 return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
-               }).join("\n"));
-            save(REPORTED, reported.concat(fresh.map(function (it) { return it.key; })).slice(-300));
-            save(CNT, 0);
-          }
+    // 移动域名 + 带 body → 立刻推，签到动作一定在这个集合里
+    if (isMobileHost(host) && body && reported.indexOf(key) < 0) {
+      wx("【移动·带body】\n" + (method === "GET" ? "G " : "P ") + host + pathOf(url) +
+         "\n\nB: " + String(body).replace(/\s+/g, " ").slice(0, 400));
+      save(REPORTED, reported.concat([key]).slice(-300));
+    } else if (reported.indexOf(key) < 0) {
+      const cnt = (parseInt($persistentStore.read(CNT), 10) || 0) + 1;
+      save(CNT, cnt);
+      if (cnt >= 10) {
+        const fresh = items.filter(function (it) { return reported.indexOf(it.key) < 0; });
+        if (fresh.length >= 10) {
+          wx("【流量清单】\n" + fresh.slice(-12).map(function (it) {
+            return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
+          }).join("\n"));
+          save(REPORTED, reported.concat(fresh.map(function (it) { return it.key; })).slice(-300));
+          save(CNT, 0);
         }
       }
     }
@@ -153,9 +148,7 @@ else if (typeof $response !== "undefined") {
     $done({});
   } else {
     const t = String($response.body || "");
-    if (url.indexOf("taskCenter/sign") >= 0) {
-      wx("【签到返回】\n" + t.replace(/\s+/g, " ").slice(0, 300));
-    } else if (/签到成功|已签到|signDays|rtnCode|恭喜获得/.test(t) && t.length < 4000) {
+    if (/签到成功|已签到|signDays|恭喜获得|领取成功/.test(t) && t.length < 4000) {
       wx("【疑似签到返回】\n" + url.split("?")[0] + "\n" + t.replace(/\s+/g, " ").slice(0, 300));
     }
     $done({});
@@ -166,53 +159,40 @@ else if (typeof $response !== "undefined") {
 // 每天 8:07
 // ------------------------------------------------------------------ //
 else if (typeof $request === "undefined") {
-  const tokenUrl = $persistentStore.read(TOKEN_URL);
-  const signUrl = $persistentStore.read(SIGN_URL);
+  const c = load("ydsign_confirmed", []);
+  const items = load(KEY, []);
+  const map = {};
+  items.forEach(function (it) { map[it.key] = it; });
+  const targets = c.map(function (k) { return map[k]; }).filter(Boolean);
 
-  if (!tokenUrl || !signUrl) {
-    wx("【移动签到】还没抓到签到链接\n" +
-       "刷新链接: " + (tokenUrl ? "有" : "缺") + "  签到链接: " + (signUrl ? "有" : "缺") +
-       "\n\n去 App 里进一次签到页，点一下签到。");
+  if (!targets.length) {
+    wx("【移动签到】还没有确认过的签到请求\n正常签一次到，我抓到就自动接管。");
     $done({});
   } else {
-    const tokenHdr = JSON.parse($persistentStore.read(TOKEN_HDR) || "{}");
-    const signHdr = JSON.parse($persistentStore.read(SIGN_HDR) || "{}");
-
-    $httpClient.get({ url: tokenUrl, headers: tokenHdr, timeout: 20 }, function (e1, r1, d1) {
-      let newSid = "";
-      try {
-        const sc = r1 && r1.headers && (r1.headers["Set-Cookie"] || r1.headers["set-cookie"]);
-        const raw = Array.isArray(sc) ? sc.join(";") : String(sc || "");
-        const m = /d\.sid=([^;,\s]+)/.exec(raw);
-        if (m) newSid = m[0];
-      } catch (e) {}
-
-      if (newSid) {
-        for (const k in signHdr) {
-          if (k.toLowerCase() === "cookie") {
-            let c = String(signHdr[k]);
-            if (/d\.sid=[^;]*/.test(c)) c = c.replace(/d\.sid=[^;]*/, newSid);
-            else c = newSid + "; " + c;
-            signHdr[k] = c;
-          }
-        }
-      }
-
-      $httpClient.get({ url: signUrl, headers: signHdr, timeout: 20 }, function (e2, r2, d2) {
-        const t = String(d2 || "");
-        let line;
-        try {
-          const j = JSON.parse(t);
-          if (j.rtnCode == "0") line = "✅ 签到成功，连签 " + ((j.object && j.object.signDays) || "?") + " 天";
-          else if (j.rtnCode == "-9999") line = "✅ 今天已签过（" + ((j.object && j.object.message) || "") + "）";
-          else line = "❌ 失败 rtnCode=" + j.rtnCode + " " + ((j.object && j.object.message) || "");
-        } catch (e3) {
-          line = e2 ? "❌ 网络错误: " + e2 : "❌ 返回不是 JSON：" + t.slice(0, 120);
-        }
-        wx("【移动签到】" + line + (newSid ? "\n（已刷新 d.sid）" : "\n（没拿到新 d.sid）"));
+    const lines = [];
+    let ok = 0, i = 0;
+    function next() {
+      if (i >= targets.length) {
+        wx("【移动签到】" + ok + "/" + targets.length + "\n" + lines.join("\n"));
         $done({});
-      });
-    });
+        return;
+      }
+      const it = targets[i++];
+      const opt = { url: it.url, headers: it.headers || {},
+                    body: it.body || undefined, timeout: 20 };
+      const cb = function (err, resp, data) {
+        const t = String(data || "");
+        let v;
+        if (err) v = "网络错误";
+        else if (/成功|"code"\s*:\s*"?0"?|rtnCode"\s*:\s*"0"/.test(t)) { v = "成功"; ok++; }
+        else if (/已签到|重复|1001|-9999/.test(t)) { v = "今天已签过"; ok++; }
+        else v = "返回 " + t.slice(0, 40);
+        lines.push(pathOf(it.url) + " → " + v);
+        next();
+      };
+      if (it.method === "GET") $httpClient.get(opt, cb); else $httpClient.post(opt, cb);
+    }
+    next();
   }
 }
 
