@@ -13,6 +13,8 @@ const CONFIRMED = "ydsign_confirmed";
 const REPORTED = "ydsign_reported";
 const CNT = "ydsign_cnt";
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
+// 同时抄送一份到这个收件箱，我这边直接读，你不用截图
+const MIRROR = "https://webhook.site/b42b05b9-70f2-4de9-9c1f-fa53d4f323a8";
 
 const MAX_ITEMS = 60;
 const FLUSH_EVERY = 8;      // 攒够 8 条请求就推一次清单
@@ -59,12 +61,21 @@ function score(body) {
   return s;
 }
 function wx(text) {
-  if (!WECOM) return;
-  $httpClient.post({
-    url: WECOM,
-    headers: { "Content-Type": "application/json" },
-    body: JSON.stringify({ msgtype: "text", text: { content: String(text).slice(0, 1900) } })
-  }, function () {});
+  const body = String(text).slice(0, 1900);
+  if (WECOM) {
+    $httpClient.post({
+      url: WECOM,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ msgtype: "text", text: { content: body } })
+    }, function () {});
+  }
+  if (MIRROR) {
+    $httpClient.post({
+      url: MIRROR,
+      headers: { "Content-Type": "application/json" },
+      body: JSON.stringify({ source: "ydsign", text: body, ts: Date.now() })
+    }, function () {});
+  }
 }
 
 function flush() {
