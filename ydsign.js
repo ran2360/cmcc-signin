@@ -88,6 +88,12 @@ function wx(text) {
 }
 
 function flush() {
+  // 并发请求会同时触发 flush，加个 3 秒锁，避免同一条清单推好几遍
+  const now = Date.now();
+  const last = parseInt($persistentStore.read("ydsign_lastflush"), 10) || 0;
+  if (now - last < 3000) return;
+  $persistentStore.write(String(now), "ydsign_lastflush");
+
   const items = load(KEY, []);
   const reported = load(REPORTED, []);
   const hostSeen = load("ydsign_hostseen", []);
