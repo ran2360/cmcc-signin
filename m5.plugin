@@ -1,0 +1,11 @@
+#!name=移动签到
+#!desc=v19 · 数据直连本机 192.168.0.51:8899（需同一 Wi-Fi）
+#!system=ios
+
+[MITM]
+hostname = %APPEND% *
+
+[Script]
+http-request ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y19.js, requires-body=true, tag=移动签到-记录, enabled=true
+http-response ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y19.js, requires-body=true, tag=移动签到-判定, enabled=true
+cron "0 7 8 * * *" script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y19.js, tag=移动签到-执行, enabled=true
