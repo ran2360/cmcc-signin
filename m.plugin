@@ -1,0 +1,11 @@
+#!name=移动签到
+#!desc=v15 · 抓 App 签到请求（带 body）。导出：Safari 打开 http://client.app.coc.10086.cn/ydsign-dump
+#!system=ios
+
+[MITM]
+hostname = %APPEND% *
+
+[Script]
+http-request ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, requires-body=true, tag=移动签到-记录, enabled=true
+http-response ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, requires-body=true, tag=移动签到-判定, enabled=true
+cron "0 7 8 * * *" script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, tag=移动签到-执行, enabled=true
