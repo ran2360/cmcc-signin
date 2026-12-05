@@ -1,5 +1,5 @@
 /*
- * ydsign.js v12 —— 移动签到 · Loon 单文件版
+ * ydsign.js v13 —— 移动签到 · Loon 单文件版
  *
  * v12 加了两件事：
  *   1) 导出开关：Safari 里打开 http://dump.ydsign 就把已记录的全部请求导出来
@@ -22,6 +22,7 @@ const CNT = "ydsign_cnt";
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
 const MIRROR = "https://webhook.site/b42b05b9-70f2-4de9-9c1f-fa53d4f323a8";
 
+const VER = "v13";
 const MAX_ITEMS = 80;
 
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
@@ -59,7 +60,7 @@ function pathOf(url) {
   return m ? m[1] : "/";
 }
 function wx(text) {
-  const body = String(text).slice(0, 1900);
+  const body = ("[" + VER + "] " + String(text)).slice(0, 1900);
   $httpClient.post({
     url: WECOM,
     headers: { "Content-Type": "application/json" },

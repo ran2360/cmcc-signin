@@ -1,11 +1,11 @@
-#!name=移动签到 v12
-#!desc=v12 · 微信端 taskCenter 签到 · 抓 taskCenter/index + taskCenter/sign
+#!name=移动签到 v13
+#!desc=v13 · 脚本地址不再带版本号，以后重载即可更新，不用再改插件
 #!system=ios
 
 [MITM]
 hostname = %APPEND% *
 
 [Script]
-http-request ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js?v=12, requires-body=true, tag=移动签到-记录, enabled=true
-http-response ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js?v=12, requires-body=true, tag=移动签到-判定, enabled=true
-cron "0 7 8 * * *" script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js?v=12, tag=移动签到-执行, enabled=true
+http-request ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, requires-body=true, tag=移动签到-记录, enabled=true
+http-response ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, requires-body=true, tag=移动签到-判定, enabled=true
+cron "0 7 8 * * *" script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/ydsign.js, tag=移动签到-执行, enabled=true
