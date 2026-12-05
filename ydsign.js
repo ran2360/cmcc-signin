@@ -1,20 +1,22 @@
 /*
- * ydsign.js v6 —— 移动签到 · Loon 单文件版
+ * ydsign.js v7 —— 移动签到 · Loon 单文件版
  *
- *   请求侧：移动域名下所有非静态请求，静默记录；新接口攒够 12 条打包推一次微信
- *   响应侧：返回里有签到/奖励语义 → 标记「已确认」并单独推一条
- *   每天 8:07：只回放「已确认」的接口
+ * v7 修的 bug：
+ *   v6 只推「新出现的接口」，导致 v5 时代已经记录过的签到接口永远不会被推出来。
+ *   现在改成「推所有还没汇报过的」，包括历史记录。
  *
- * 插件不用改（还是那个地址、那个 cron）。
+ * 你不需要再签到。只要打开一次 App（会产生十几条请求），就会触发一次清单推送。
  */
 
 const KEY = "ydsign_items";
 const CONFIRMED = "ydsign_confirmed";
-const UNREP = "ydsign_unreported";
+const REPORTED = "ydsign_reported";
+const CNT = "ydsign_cnt";
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
 
 const MAX_ITEMS = 60;
-const BATCH = 12;
+const FLUSH_EVERY = 8;      // 攒够 8 条请求就推一次清单
+const MAX_PER_MSG = 20;     // 一条消息最多列 20 个
 
 const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.cn"];
 
@@ -65,21 +67,25 @@ function wx(text) {
   }, function () {});
 }
 
-function flushUnreported() {
-  const u = load(UNREP, []);
-  if (!u.length) return;
+function flush() {
   const items = load(KEY, []);
-  const map = {};
-  items.forEach(function (it) { map[it.key] = it; });
+  const reported = load(REPORTED, []);
+  const fresh = items.filter(function (it) { return reported.indexOf(it.key) < 0; });
 
-  const lines = u.map(function (k) {
-    const it = map[k];
-    if (!it) return k;
+  if (!fresh.length) { save(CNT, 0); return; }
+
+  const batch = fresh.slice(-MAX_PER_MSG);
+  const lines = batch.map(function (it) {
     return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
   });
-  wx("【流量清单】共 " + u.length + " 条\n\n" + lines.join("\n") +
-     "\n\n（这些只是记录；出现 ✅ 才是确认的签到接口）");
-  save(UNREP, []);
+
+  const left = fresh.length - batch.length;
+  wx("【流量清单】本批 " + batch.length + " 条" + (left > 0 ? "（还有 " + left + " 条待推）" : "") +
+     "\n\n" + lines.join("\n") +
+     "\n\n把这份发我，我挑出签到接口。✅ 标记的才是已确认。");
+
+  save(REPORTED, reported.concat(batch.map(function (it) { return it.key; })).slice(-200));
+  save(CNT, 0);
 }
 
 // ------------------------------------------------------------------ //
@@ -103,30 +109,23 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
     if (idx >= 0) items[idx] = rec; else items.push(rec);
     save(KEY, items.slice(-MAX_ITEMS));
 
-    if (idx < 0) {
-      const u = load(UNREP, []);
-      if (u.indexOf(key) < 0) u.push(key);
-      if (u.length >= BATCH) {
-        save(UNREP, u);
-        flushUnreported();
-      } else {
-        save(UNREP, u);
-      }
-    }
+    const cnt = (parseInt($persistentStore.read(CNT), 10) || 0) + 1;
+    save(CNT, cnt);
+    if (cnt >= FLUSH_EVERY) flush();
+
     $done({});
   }
 }
 
 // ------------------------------------------------------------------ //
-// 响应侧：只认「签到/奖励」语义
+// 响应侧
 // ------------------------------------------------------------------ //
 else if (typeof $response !== "undefined") {
   const url = ($request && $request.url) || "";
   if (!isMobile(url) || isStatic(url)) {
     $done({});
   } else {
-    const s = score($response.body);
-    if (s < 3) {
+    if (score($response.body) < 3) {
       $done({});
     } else {
       const key = (($request && $request.method) || "GET").toUpperCase() + " " + url.split("?")[0];
@@ -148,7 +147,7 @@ else if (typeof $response !== "undefined") {
 // 每天 8:07
 // ------------------------------------------------------------------ //
 else if (typeof $request === "undefined") {
-  flushUnreported();
+  flush();
 
   const c = load(CONFIRMED, []);
   const items = load(KEY, []);
@@ -157,7 +156,7 @@ else if (typeof $request === "undefined") {
   const targets = c.map(function (k) { return map[k]; }).filter(Boolean);
 
   if (!targets.length) {
-    wx("【移动签到】还没有确认过的接口\n把上面那份流量清单发我，我挑出签到的那条");
+    wx("【移动签到】还没有确认过的接口\n把上面的流量清单发我");
     $done({});
   } else {
     const lines = [];
