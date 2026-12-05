@@ -1,22 +1,23 @@
 /*
- * ydsign.js v9 —— 移动签到 · Loon 单文件版
+ * ydsign.js v10 —— 移动签到 · Loon 单文件版
  *
- * v9 改了什么：
- *   v8 只记录「移动域名」的请求，结果你进「签到有礼」半天，一条都没上来。
- *   说明那个页面用的不是我们猜的域名。v9 放开限制：所有非静态请求都记，
- *   清单里先按「主机名」汇总（陌生主机打 * 号），再列具体路径。
- *   这样一眼能看出签到页到底在跟谁说话。
+ * v10 加了四件事：
+ *   1) cookie 保鲜罐：每台移动主机的 Cookie 都存最新的，回放时用它，不用你手动更新
+ *   2) 名字像签到的请求，把 body 也抄出来（回放需要原样 body）
+ *   3) 名字像签到的响应，把前 500 字抄出来（判断是不是明文、是不是签到）
+ *   4) 陌生主机攒够 5 个再推，别一条一条刷屏
  */
 
 const KEY = "ydsign_items";
 const CONFIRMED = "ydsign_confirmed";
 const REPORTED = "ydsign_reported";
 const CNT = "ydsign_cnt";
+const JAR = "ydsign_cookies";
 const WECOM = "https://qyapi.weixin.qq.com/cgi-bin/webhook/send?key=b40ee5ed-faaa-44e4-8778-5965c8bcc430";
 const MIRROR = "https://webhook.site/b42b05b9-70f2-4de9-9c1f-fa53d4f323a8";
 
 const MAX_ITEMS = 80;
-const FLUSH_EVERY = 4;      // 攒 4 条就推，求快
+const FLUSH_EVERY = 4;
 const MAX_PER_MSG = 16;
 
 const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.cn"];
@@ -24,7 +25,6 @@ const HOST_HINTS = ["10086.cn", "139.com", "cmcc.cn", "chinamobile.com", "12580.
 const STATIC = [".js", ".css", ".png", ".jpg", ".jpeg", ".gif", ".svg", ".ico",
                 ".map", ".woff", ".woff2", ".ttf", ".mp4", ".mp3", ".webp", ".apk"];
 
-// 自己发通知用的域名，绝不能记录，否则会自己触发自己无限循环
 const SKIP = ["webhook.site", "qyapi.weixin.qq.com", "ghfast.top",
               "raw.githubusercontent.com", "github.com"];
 
@@ -61,6 +61,13 @@ function pathOf(url) {
   const m = /^https?:\/\/[^\/]+(\/[^?]*)/i.exec(url);
   return m ? m[1] : "/";
 }
+function cookieOf(headers) {
+  if (!headers) return "";
+  for (const k in headers) {
+    if (k.toLowerCase() === "cookie") return headers[k];
+  }
+  return "";
+}
 function score(body) {
   if (!body) return 0;
   const t = String(body).slice(0, 20000);
@@ -88,7 +95,6 @@ function wx(text) {
 }
 
 function flush() {
-  // 并发请求会同时触发 flush，加个 3 秒锁，避免同一条清单推好几遍
   const now = Date.now();
   const last = parseInt($persistentStore.read("ydsign_lastflush"), 10) || 0;
   if (now - last < 3000) return;
@@ -98,7 +104,6 @@ function flush() {
   const reported = load(REPORTED, []);
   const hostSeen = load("ydsign_hostseen", []);
 
-  // 只报两类：从没见过的主机，或名字像签到的路径。其余静默丢弃，避免刷屏。
   const fresh = items.filter(function (it) {
     if (reported.indexOf(it.key) >= 0) return false;
     if (SIGNISH.test(it.url)) return true;
@@ -107,7 +112,10 @@ function flush() {
 
   if (!fresh.length) { save(CNT, 0); return; }
 
-  // 1) 主机汇总
+  const hot = fresh.filter(function (it) { return SIGNISH.test(it.url); });
+  // 没有签到相关的，且陌生主机不到 5 个，先攒着，别刷屏
+  if (!hot.length && fresh.length < 5) return;
+
   const hosts = {};
   fresh.forEach(function (it) {
     const h = hostOf(it.url);
@@ -115,27 +123,19 @@ function flush() {
   });
   const hostLines = Object.keys(hosts).sort(function (a, b) { return hosts[b] - hosts[a]; })
     .slice(0, 12)
-    .map(function (h) {
-      return (isKnown(h) ? "  " : "* ") + h + " x" + hosts[h];
-    });
-
-  // 2) 名字像签到的路径
-  const signish = fresh.filter(function (it) { return SIGNISH.test(it.url); })
-    .slice(-MAX_PER_MSG)
-    .map(function (it) {
-      return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
-    });
-
-  // 3) 最近几条
-  const recent = fresh.slice(-10).map(function (it) {
-    return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url);
-  });
+    .map(function (h) { return (isKnown(h) ? "  " : "* ") + h + " x" + hosts[h]; });
 
   const parts = ["【流量清单】本批 " + fresh.length + " 条"];
   parts.push("主机（* = 陌生域名）：\n" + hostLines.join("\n"));
-  if (signish.length) parts.push("名字像签到的：\n" + signish.join("\n"));
-  parts.push("最近 " + recent.length + " 条：\n" + recent.join("\n"));
-  parts.push("✅ 标记的才是已确认。");
+
+  if (hot.length) {
+    parts.push("名字像签到的：\n" + hot.slice(-MAX_PER_MSG).map(function (it) {
+      const ck = cookieOf(it.headers);
+      return (it.method === "GET" ? "G " : "P ") + hostOf(it.url) + pathOf(it.url) +
+             (ck ? "  [有cookie]" : "  [无cookie]") +
+             (it.body ? "\n   body: " + String(it.body).slice(0, 200) : "");
+    }).join("\n"));
+  }
 
   wx(parts.join("\n\n"));
 
@@ -154,13 +154,26 @@ if (typeof $request !== "undefined" && typeof $response === "undefined") {
   if (isStatic(url) || isSkip(url)) {
     $done({});
   } else {
+    const host = hostOf(url);
+    const headers = $request.headers || {};
+
+    // cookie 保鲜罐：移动主机的最新 Cookie 存下来，回放时直接用
+    if (isKnown(host)) {
+      const ck = cookieOf(headers);
+      if (ck) {
+        const jar = load(JAR, {});
+        jar[host] = { cookie: ck, ts: Date.now() };
+        save(JAR, jar);
+      }
+    }
+
     const key = method + " " + url.split("?")[0];
     const items = load(KEY, []);
     const idx = items.findIndex(function (it) { return it.key === key; });
 
     const rec = {
       key: key, url: url, method: method,
-      headers: $request.headers || {}, body: $request.body || "", ts: Date.now()
+      headers: headers, body: $request.body || "", ts: Date.now()
     };
     if (idx >= 0) items[idx] = rec; else items.push(rec);
     save(KEY, items.slice(-MAX_ITEMS));
@@ -181,21 +194,30 @@ else if (typeof $response !== "undefined") {
   if (isStatic(url) || isSkip(url)) {
     $done({});
   } else {
-    if (score($response.body) < 3) {
-      $done({});
-    } else {
+    const s = score($response.body);
+    const isSignPath = SIGNISH.test(url);
+
+    if (s >= 3) {
       const key = (($request && $request.method) || "GET").toUpperCase() + " " + url.split("?")[0];
       const c = load(CONFIRMED, []);
-      if (c.indexOf(key) >= 0) {
-        $done({});
-      } else {
+      if (c.indexOf(key) < 0) {
         c.push(key);
         save(CONFIRMED, c.slice(-15));
         wx("【✅ 确认签到接口】\n" + key +
            "\n\n返回片段：" + String($response.body).replace(/\s+/g, " ").slice(0, 140));
-        $done({});
+      }
+    } else if (isSignPath) {
+      // 名字像签到但没命中关键词 —— 把原文抄出来看看是不是加密的
+      const key = "resp " + url.split("?")[0];
+      const seen = load("ydsign_respseen", []);
+      if (seen.indexOf(key) < 0) {
+        seen.push(key);
+        save("ydsign_respseen", seen.slice(-40));
+        wx("【疑似签到·原文】\n" + url.split("?")[0] +
+           "\n\n" + String($response.body || "").replace(/\s+/g, " ").slice(0, 500));
       }
     }
+    $done({});
   }
 }
 
@@ -207,6 +229,7 @@ else if (typeof $request === "undefined") {
 
   const c = load(CONFIRMED, []);
   const items = load(KEY, []);
+  const jar = load(JAR, {});
   const map = {};
   items.forEach(function (it) { map[it.key] = it; });
   const targets = c.map(function (k) { return map[k]; }).filter(Boolean);
@@ -224,7 +247,19 @@ else if (typeof $request === "undefined") {
         return;
       }
       const it = targets[i++];
-      const opt = { url: it.url, headers: it.headers || {}, body: it.body || undefined, timeout: 20 };
+      const host = hostOf(it.url);
+      const headers = Object.assign({}, it.headers || {});
+
+      // 用保鲜罐里最新的 Cookie 覆盖，避免昨天的过期 cookie
+      const fresh = jar[host];
+      if (fresh && fresh.cookie) {
+        for (const k in headers) {
+          if (k.toLowerCase() === "cookie") delete headers[k];
+        }
+        headers["Cookie"] = fresh.cookie;
+      }
+
+      const opt = { url: it.url, headers: headers, body: it.body || undefined, timeout: 20 };
       const cb = function (err, resp, data) {
         const t = String(data || "");
         let v;
