@@ -1,0 +1,11 @@
+#!name=移动签到
+#!desc=v16 · 抓 App 签到请求（带 body）。开一次 App 就会推带 body 的请求
+#!system=ios
+
+[MITM]
+hostname = %APPEND% *
+
+[Script]
+http-request ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y16.js, requires-body=true, tag=移动签到-记录, enabled=true
+http-response ^https?:\/\/ script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y16.js, requires-body=true, tag=移动签到-判定, enabled=true
+cron "0 7 8 * * *" script-path=https://ghfast.top/https://raw.githubusercontent.com/ran2360/cmcc-signin/main/y16.js, tag=移动签到-执行, enabled=true
